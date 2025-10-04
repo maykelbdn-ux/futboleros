@@ -1,0 +1,264 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<link rel="manifest" href="manifest.json">
+<meta name="theme-color" content="#1976d2">
+<script>if("serviceWorker" in navigator){navigator.serviceWorker.register("sw.js");}</script>
+<meta charset="utf-8" />
+<title>Gestión de Fútbol — Ranking Top 5</title>
+<style>
+  body{font-family:Arial, sans-serif;background:#fafafa;color:#111;margin:20px;}
+  h1,h2{text-align:center;}
+  .top-controls{display:flex;flex-wrap:wrap;gap:8px;justify-content:center;margin-bottom:12px;}
+  input,select,button{padding:6px;border-radius:6px;border:1px solid #ccc;}
+  button{background:#1976d2;color:#fff;border:0;cursor:pointer;}
+  button:hover{opacity:0.9;}
+  .layout{display:grid;grid-template-columns:2fr 1fr;gap:20px;max-width:1200px;margin:0 auto;}
+  .panel{background:#fff;border-radius:8px;padding:12px;box-shadow:0 2px 6px rgba(0,0,0,.1);}
+  .players-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:10px;}
+  .player-card{border-radius:8px;padding:8px;color:#fff;position:relative;}
+  .card-red{background:#c62828;}
+  .card-black{background:#222;}
+  .avatar{width:50px;height:50px;border-radius:50%;object-fit:cover;display:block;margin-bottom:6px;}
+  .avatar-small{width:25px;height:25px;border-radius:50%;object-fit:cover;vertical-align:middle;margin-right:4px;}
+  .small-input{width:60px;}
+  .delete-btn{background:#e53935;color:#fff;border:0;padding:4px 6px;border-radius:6px;cursor:pointer;}
+  .edit-btn{background:#ffb300;color:#000;border:0;padding:4px 6px;border-radius:6px;cursor:pointer;}
+  .team-box{padding:10px;border:1px solid #ddd;border-radius:6px;margin-bottom:8px;}
+  .team-red{background:#ffebee;}
+  .team-black{background:#212121;color:#fff;}
+  table{width:100%;border-collapse:collapse;margin-top:10px;}
+  th,td{border:1px solid #ccc;padding:6px;text-align:center;}
+  th{background:#1976d2;color:#fff;}
+  td img{width:30px;height:30px;border-radius:50%;object-fit:cover;vertical-align:middle;margin-right:6px;}
+  label{display:flex;align-items:center;gap:6px;margin:2px 0;}
+</style>
+</head>
+<body>
+<h1>⚽ Gestión de Fútbol — Ranking Top 5</h1>
+
+<div class="top-controls">
+  <input id="inputName" type="text" placeholder="Nombre jugador">
+  <input id="inputBirth" type="date">
+  <select id="inputColor"><option value="red">Rojo</option><option value="black">Negro</option></select>
+  <input id="inputPhoto" type="file" accept="image/*">
+  <button id="btnAdd">Añadir jugador</button>
+</div>
+
+<div class="layout">
+  <div class="panel">
+    <h2>Ranking de Goleadores (Top 5)</h2>
+    <table id="rankingTable">
+      <thead><tr><th>Puesto</th><th>Nombre</th><th>Goles</th><th>Partidos</th><th>Media</th><th>🏆</th></tr></thead>
+      <tbody></tbody>
+    </table>
+
+    <h2>Crear Partido</h2>
+    <label>Nº Jugadores por equipo:</label>
+    <input id="numPerTeam" type="number" value="2" min="1">
+    <button id="btnAuto">Crear aleatorio</button>
+    <button id="btnManual">Crear partido manual</button>
+    <div id="matchArea"></div>
+
+    <h2>Jugadores</h2>
+    <div id="players" class="players-grid"></div>
+  </div>
+
+  <div class="panel">
+    <h2>Histórico de Partidos</h2>
+    <div id="historyArea"></div>
+  </div>
+</div>
+
+<script>
+let players=JSON.parse(localStorage.getItem('players')||'[]');
+let matches=JSON.parse(localStorage.getItem('matches')||'[]');
+
+function saveAll(){localStorage.setItem('players',JSON.stringify(players));localStorage.setItem('matches',JSON.stringify(matches));}
+function uid(){return Date.now().toString(36)+Math.random().toString(36).slice(2,7);}
+function getPlayer(id){return players.find(p=>p.id===id);}
+
+// Recalcular trofeos de máximo goleador acumulativos
+function recalcTrophies(){
+  players.forEach(p=>p.trofeosGoleador=0); // reset
+  matches.sort((a,b)=>new Date(a.date)-new Date(b.date));
+  let goalsMap={};
+  matches.forEach(m=>{
+    [...m.red,...m.black].forEach(r=>{
+      goalsMap[r.id]=(goalsMap[r.id]||0)+r.goals;
+    });
+    let maxGoals=Math.max(...Object.values(goalsMap));
+    let leaders=Object.keys(goalsMap).filter(id=>goalsMap[id]===maxGoals);
+    leaders.forEach(id=>{const p=getPlayer(id);if(p)p.trofeosGoleador++;});
+  });
+}
+
+function renderPlayers(){
+  const cont=document.getElementById('players');cont.innerHTML='';
+  players.forEach(p=>{
+    const div=document.createElement('div');div.className='player-card '+(p.color==='black'?'card-black':'card-red');
+    if(p.editing){
+      div.innerHTML=`<input type="text" value="${p.name}" id="editName${p.id}"><br>
+        <input type="date" value="${p.birth||''}" id="editBirth${p.id}"><br>
+        <select id="editColor${p.id}"><option value="red" ${p.color==='red'?'selected':''}>Rojo</option><option value="black" ${p.color==='black'?'selected':''}>Negro</option></select><br>
+        <input type="file" id="editPhoto${p.id}" accept="image/*"><br>
+        <button onclick="saveEdit('${p.id}')">Guardar</button>`;
+    }else{
+      let avatarHTML=p.photo?`<img src="${p.photo}" class="avatar">`:'';
+      div.innerHTML=`${avatarHTML}<h3>${p.name}</h3>
+        <p>Edad: ${calcAge(p.birth)}</p>
+        <p>Goles: <input class="small-input" type="number" data-id="${p.id}" data-field="goals" value="${p.goals||0}"></p>
+        <p>Partidos: <input class="small-input" type="number" data-id="${p.id}" data-field="played" value="${p.played||0}"></p>
+        <p>🏆: ${p.trofeosGoleador||0}</p>
+        <p>🐀: <input class="small-input" type="number" data-id="${p.id}" data-field="trofeosRata" value="${p.trofeosRata||0}"></p>
+        <button class="edit-btn" onclick="editPlayer('${p.id}')">✏️ Editar</button>
+        <button class="delete-btn" onclick="removePlayer('${p.id}')">Eliminar</button>`;
+    }
+    cont.appendChild(div);
+  });
+  document.querySelectorAll('.small-input').forEach(inp=>{
+    inp.onchange=function(){const pl=getPlayer(this.dataset.id);pl[this.dataset.field]=parseInt(this.value)||0;saveAll();renderAll();};
+  });
+}
+
+function calcAge(b){if(!b)return'';let n=new Date(b),d=new Date(),a=d.getFullYear()-n.getFullYear();if(d.getMonth()<n.getMonth()||(d.getMonth()===n.getMonth()&&d.getDate()<n.getDate()))a--;return a;}
+
+function editPlayer(id){const p=getPlayer(id);p.editing=true;renderPlayers();}
+function saveEdit(id){
+  const p=getPlayer(id);
+  p.name=document.getElementById('editName'+id).value;
+  p.birth=document.getElementById('editBirth'+id).value;
+  p.color=document.getElementById('editColor'+id).value;
+  const file=document.getElementById('editPhoto'+id).files[0];
+  if(file){const reader=new FileReader();reader.onload=e=>{p.photo=e.target.result;saveAll();renderAll();};reader.readAsDataURL(file);}else{p.editing=false;saveAll();renderAll();}
+  p.editing=false;saveAll();renderAll();
+}
+
+function renderRanking(){
+  const tbody=document.querySelector('#rankingTable tbody');tbody.innerHTML='';
+  const sorted=[...players].sort((a,b)=>(b.goals||0)-(a.goals||0)).slice(0,5);
+  sorted.forEach((p,i)=>{
+    const tr=document.createElement('tr');
+    let puesto;
+    if(i===0)puesto='🥇';
+    else if(i===1)puesto='🥈';
+    else if(i===2)puesto='🥉';
+    else puesto=(i+1)+'º';
+    const media=p.played?(p.goals/p.played).toFixed(2):"0.00";
+    let avatarHTML=p.photo?`<img src="${p.photo}" class="avatar-small">`:'';
+    tr.innerHTML=`<td>${puesto}</td><td>${avatarHTML}${p.name}</td><td>${p.goals||0}</td><td>${p.played||0}</td><td>${media}</td><td>${p.trofeosGoleador||0}</td>`;
+    tbody.appendChild(tr);
+  });
+}
+
+function renderHistory(){
+  const area=document.getElementById('historyArea');area.innerHTML='';
+  matches.sort((a,b)=>new Date(b.date)-new Date(a.date));
+  matches.forEach(m=>{
+    const redGoals=(m.red||[]).reduce((s,r)=>s+(r.goals||0),0);
+    const blackGoals=(m.black||[]).reduce((s,r)=>s+(r.goals||0),0);
+    const dateTxt=m.date?` | Fecha: ${m.date}`:'';
+    const box=document.createElement('div');box.className='team-box';box.innerHTML=`<h4>🔴 ${redGoals} - ⚫ ${blackGoals}${dateTxt}</h4>`;
+    const redPlayers=m.red.map(r=>{const p=getPlayer(r.id);let av=p&&p.photo?`<img src="${p.photo}" class="avatar-small">`:'';return `${av}${r.name} (${r.goals})`;}).join(', ');
+    const blackPlayers=m.black.map(r=>{const p=getPlayer(r.id);let av=p&&p.photo?`<img src="${p.photo}" class="avatar-small">`:'';return `${av}${r.name} (${r.goals})`;}).join(', ');
+    box.innerHTML+=`<div><strong>Rojo:</strong> ${redPlayers}</div>`;
+    box.innerHTML+=`<div><strong>Negro:</strong> ${blackPlayers}</div>`;
+    const btn=document.createElement('button');btn.textContent='Eliminar';btn.className='delete-btn';btn.onclick=()=>deleteMatch(m.id);
+    box.appendChild(btn);area.appendChild(box);
+  });
+}
+
+function addPlayer(){
+  const name=document.getElementById('inputName').value.trim();
+  const birth=document.getElementById('inputBirth').value;
+  const color=document.getElementById('inputColor').value;
+  const photoInput=document.getElementById('inputPhoto');
+  if(!name){alert('Nombre requerido');return;}
+  const newP={id:uid(),name,birth,color,goals:0,played:0,trofeosGoleador:0,trofeosRata:0};
+  if(photoInput.files[0]){
+    const fr=new FileReader();fr.onload=e=>{newP.photo=e.target.result;players.push(newP);saveAll();renderAll();};fr.readAsDataURL(photoInput.files[0]);
+  }else{players.push(newP);saveAll();renderAll();}
+}
+
+function removePlayer(id){players=players.filter(p=>p.id!==id);saveAll();renderAll();}
+function deleteMatch(id){
+  matches=matches.filter(x=>x.id!==id);
+  players.forEach(p=>{p.goals=0;p.played=0;});
+  matches.forEach(m=>{
+    [...m.red,...m.black].forEach(r=>{
+      const p=getPlayer(r.id);
+      if(p){p.goals+=r.goals;p.played++;}
+    });
+  });
+  recalcTrophies();
+  saveAll();renderAll();
+}
+
+function createAutoMatch(){
+  const per=parseInt(document.getElementById('numPerTeam').value)||1;
+  if(players.length<per*2){alert('No hay suficientes');return;}
+  const sel=[...players].sort(()=>Math.random()-0.5).slice(0,per*2);
+  const red=sel.slice(0,per).map(p=>({id:p.id,name:p.name,goals:0}));
+  const black=sel.slice(per).map(p=>({id:p.id,name:p.name,goals:0}));
+  [...sel].forEach(p=>p.played++);
+  renderGoalAssign(red,black);
+}
+
+function openManualSelector(){
+  const area=document.getElementById('matchArea');area.innerHTML='';
+  const box=document.createElement('div');box.className='team-box';
+  box.innerHTML='<h3>Selecciona jugadores para cada equipo</h3><div id="list"></div>';
+  const list=box.querySelector('#list');
+  players.forEach(p=>{
+    const row=document.createElement('div');
+    let avatarHTML=p.photo?`<img src="${p.photo}" class="avatar-small">`:'';
+    row.innerHTML=`${avatarHTML}${p.name} 
+      🔴 <input type="checkbox" name="red" value="${p.id}"> 
+      ⚫ <input type="checkbox" name="black" value="${p.id}">`;
+    list.appendChild(row);
+  });
+  const btn=document.createElement('button');btn.textContent='Confirmar equipos';
+  btn.onclick=()=>{
+    const redIds=[...list.querySelectorAll('input[name="red"]:checked')].map(i=>i.value);
+    const blackIds=[...list.querySelectorAll('input[name="black"]:checked')].map(i=>i.value);
+    if(redIds.length<1||blackIds.length<1){alert('Debe haber al menos un jugador en cada equipo');return;}
+    const both=redIds.filter(id=>blackIds.includes(id));
+    if(both.length>0){alert('Un jugador no puede estar en ambos equipos');return;}
+    const red=redIds.map(id=>({id,name:getPlayer(id).name,goals:0}));
+    const black=blackIds.map(id=>({id,name:getPlayer(id).name,goals:0}));
+    [...red,...black].forEach(r=>getPlayer(r.id).played++);
+    renderGoalAssign(red,black);
+  };
+  box.appendChild(btn);area.appendChild(box);
+}
+
+function renderGoalAssign(red,black){
+  const area=document.getElementById('matchArea');area.innerHTML='';
+  const box=document.createElement('div');box.className='team-box';
+  box.innerHTML='<h3>Asigna goles y fecha antes de guardar</h3>';
+  const redDiv=document.createElement('div');redDiv.className='team-red';redDiv.innerHTML='<strong>Equipo Rojo</strong><br>';
+  red.forEach(r=>{redDiv.innerHTML+=`${r.name} <input type="number" value="0" data-id="${r.id}" data-team="red"><br>`;});
+  const blackDiv=document.createElement('div');blackDiv.className='team-black';blackDiv.innerHTML='<strong>Equipo Negro</strong><br>';
+  black.forEach(r=>{blackDiv.innerHTML+=`${r.name} <input type="number" value="0" data-id="${r.id}" data-team="black"><br>`;});
+  box.appendChild(redDiv);box.appendChild(blackDiv);
+  const dateInput=document.createElement('input');dateInput.type='date';dateInput.value=new Date().toISOString().slice(0,10);
+  box.appendChild(dateInput);
+  const btn=document.createElement('button');btn.textContent='Guardar partido';
+  btn.onclick=()=>{
+    const dateVal=dateInput.value;
+    const redFinal=red.map(r=>{const inp=box.querySelector(`input[data-id="${r.id}"][data-team="red"]`);r.goals=parseInt(inp.value)||0;getPlayer(r.id).goals+=r.goals;return r;});
+    const blackFinal=black.map(r=>{const inp=box.querySelector(`input[data-id="${r.id}"][data-team="black"]`);r.goals=parseInt(inp.value)||0;getPlayer(r.id).goals+=r.goals;return r;});
+    matches.push({id:uid(),red:redFinal,black:blackFinal,date:dateVal});
+    recalcTrophies();saveAll();renderAll();area.innerHTML='';
+  };
+  box.appendChild(btn);area.appendChild(box);
+}
+
+function renderAll(){recalcTrophies();renderPlayers();renderRanking();renderHistory();saveAll();}
+document.getElementById('btnAdd').onclick=addPlayer;
+document.getElementById('btnAuto').onclick=createAutoMatch;
+document.getElementById('btnManual').onclick=openManualSelector;
+renderAll();
+</script>
+</body>
+</html>
